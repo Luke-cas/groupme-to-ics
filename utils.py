@@ -1,4 +1,7 @@
-from icalendar import Calendar, Event
+from datetime import date, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from icalendar import Calendar, Event, Timezone
 from flask import Response, current_app
 import dateutil.parser
 import requests
@@ -60,6 +63,15 @@ def load_groupme_json(app, groupme_api_key, groupme_group_id):
     current_app.groupme_load_successfully = True
     return True
 
+def event_time(raw, zone):
+    value = dateutil.parser.parse(raw)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=zone)
+    local = value.astimezone(zone)
+    # A repeated autumn clock time cannot identify its second occurrence by TZID.
+    return local.astimezone(timezone.utc) if local.fold else local
+
+
 def groupme_json_to_ics(groupme_json, static_name=None):
     cal = Calendar()
     cal['prodid'] = '-//Andrew Mussey//GroupMe-to-ICS 0.1//EN'
@@ -69,14 +81,28 @@ def groupme_json_to_ics(groupme_json, static_name=None):
     cal['x-wr-calname'] = 'GroupMe: {}'.format(current_app.groupme_calendar_name)
     cal['x-wr-timezone'] = current_app.calendar_timezone
 
+    zone = ZoneInfo(current_app.calendar_timezone)
+    years = set()
     for json_blob in groupme_json.get('response', {}).get('events', []):
         if json_blob.get('deleted_at'):
             continue
         event = Event()
         event['uid'] = json_blob['event_id']
-        event.add('dtstart', dateutil.parser.parse(json_blob['start_at']))
-        if json_blob.get('end_at'):
-            event.add('dtend', dateutil.parser.parse(json_blob['end_at']))
+        start = json_blob['start_at']
+        end = json_blob.get('end_at')
+        if json_blob.get('is_all_day'):
+            # GroupMe uses midnight boundaries with an exclusive end date.
+            start = date.fromisoformat(start[:10])
+            end = date.fromisoformat(end[:10]) if end else None
+            if not end or end <= start:
+                end = start + timedelta(days=1)
+        else:
+            start = event_time(start, zone)
+            end = event_time(end, zone) if end else None
+            years.update(v.year for v in (start, end) if v)
+        event.add('dtstart', start)
+        if end:
+            event.add('dtend', end)
         event['summary'] = json_blob['name']
         event['description'] = json_blob.get('description') or ''
         if json_blob.get('location'):
@@ -108,6 +134,10 @@ def groupme_json_to_ics(groupme_json, static_name=None):
             event.add('last-modified', dateutil.parser.parse(json_blob.get('updated_at')))
         cal.add_component(event)
 
+    if years and zone.key != 'UTC':
+        cal.add_component(Timezone.from_tzinfo(
+            zone, first_date=date(min(years)-1, 1, 1),
+            last_date=date(max(years)+2, 1, 1)))
     return cal.to_ical()
 
 def groupme_ics_error(error_text, static_name=None):
@@ -117,6 +147,6 @@ def groupme_ics_error(error_text, static_name=None):
     cal['calscale'] = 'GREGORIAN'
     cal['method'] = 'PUBLISH'
     cal['x-wr-calname'] = 'GroupMe: {} ({})'.format(current_app.groupme_calendar_name, error_text)
-    cal['x-wr-timezone'] = 'America/Los_Angeles'
+    cal['x-wr-timezone'] = current_app.calendar_timezone
 
     return cal.to_ical()
