@@ -36,7 +36,7 @@ def load_groupme_json(app, groupme_api_key, groupme_group_id):
     headers = {'X-Access-Token': groupme_api_key}
 
     try:
-        response = requests.get(url_calendar, headers=headers)
+        response = requests.get(url_calendar, headers=headers, timeout=(3, 7))
         response.raise_for_status()
     except ConnectionError:
         app.logger.error("Failed to connect to GroupMe API.")
@@ -53,7 +53,7 @@ def load_groupme_json(app, groupme_api_key, groupme_group_id):
 
     current_app.groupme_calendar_json_cache = response.json()
 
-    response = requests.get(url_group_info, headers=headers)
+    response = requests.get(url_group_info, headers=headers, timeout=(3, 7))
     if response.status_code == 200:
         current_app.groupme_calendar_name = response.json().get('response', {}).get('name', '')
 
@@ -61,7 +61,6 @@ def load_groupme_json(app, groupme_api_key, groupme_group_id):
     return True
 
 def groupme_json_to_ics(groupme_json, static_name=None):
-    Try:
     cal = Calendar()
     cal['prodid'] = '-//Andrew Mussey//GroupMe-to-ICS 0.1//EN'
     cal['version'] = '2.0'
@@ -71,49 +70,45 @@ def groupme_json_to_ics(groupme_json, static_name=None):
     cal['x-wr-timezone'] = current_app.calendar_timezone
 
     for json_blob in groupme_json.get('response', {}).get('events', []):
-            if 'deleted_at' not in json_blob:
-                event = Event()
-            event['uid'] = json_blob['event_id']
-            event.add('dtstart', dateutil.parser.parse(json_blob['start_at']))
-            if json_blob.get('end_at'):
-                event.add('dtend', dateutil.parser.parse(json_blob['end_at']))
-            event['summary'] = json_blob['name']
-            event['description'] = json_blob.get('description', '')
-            if json_blob.get('location'):
-                location = json_blob.get('location', {})
+        if json_blob.get('deleted_at'):
+            continue
+        event = Event()
+        event['uid'] = json_blob['event_id']
+        event.add('dtstart', dateutil.parser.parse(json_blob['start_at']))
+        if json_blob.get('end_at'):
+            event.add('dtend', dateutil.parser.parse(json_blob['end_at']))
+        event['summary'] = json_blob['name']
+        event['description'] = json_blob.get('description') or ''
+        if json_blob.get('location'):
+            location = json_blob.get('location', {})
 
-                if json_blob.get('description'):
-                    event['description'] += '\n\n'
-                event['description'] += 'Location:\n'
+            if json_blob.get('description'):
+                event['description'] += '\n\n'
+            event['description'] += 'Location:\n'
 
-                if location.get('name') and location.get('address'):
-                    event['location'] = f"{location.get('name')}, {location.get('address').strip().replace('\n', ', ')}"
-                    event['description'] += f"{location.get('name')}\n{location.get('address')}"
+            if location.get('name') and location.get('address'):
+                event['location'] = f"{location.get('name')}, {location.get('address').strip().replace('\n', ', ')}"
+                event['description'] += f"{location.get('name')}\n{location.get('address')}"
+            elif location.get('name'):
+                event['location'] = location.get('name')
+                event['description'] += location.get('name')
+            elif location.get('address'):
+                event['location'] = location.get('address').strip().replace("\n", ", ")
+                event['description'] += location.get('address')
+
+            if location.get('lat') and location.get('lng'):
+                location_url = 'https://www.google.com/maps?q={},{}'.format(location.get('lat'), location.get('lng'))
+                if not event.get('location'):
+                    event['location'] = location_url
+                else:
                     event['description'] += '\n'
-                    event['description'] += location.get('address')
-                elif location.get('name'):
-                    event['location'] = location.get('name')
-                    event['description'] += location.get('name')
-                elif location.get('address'):
-                    event['location'] = location.get('address').strip().replace("\n", ", ")
-                    event['description'] += location.get('address')
+                event['description'] += location_url
 
-                if location.get('lat') and location.get('lng'):
-                    location_url = 'https://www.google.com/maps?q={},{}'.format(location.get('lat'), location.get('lng'))
-                    if not event.get('location'):
-                        event['location'] = location_url
-                    else:
-                        event['description'] += '\n'
-                    event['description'] += location_url
-
-            if json_blob.get('updated_at'):
-                event['last-modified'] = dateutil.parser.parse(json_blob.get('updated_at'))
-            cal.add_component(event)
+        if json_blob.get('updated_at'):
+            event.add('last-modified', dateutil.parser.parse(json_blob.get('updated_at')))
+        cal.add_component(event)
 
     return cal.to_ical()
-except Exception as e:
-        print(f"An error occurred: {e}")
-        return None
 
 def groupme_ics_error(error_text, static_name=None):
     cal = Calendar()
