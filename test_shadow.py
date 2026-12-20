@@ -14,6 +14,12 @@ class TestPilot(unittest.TestCase):
         self.assertNotIn('dispatchReview',s.classify({'text':'ready'},'shop'))
         self.assertNotIn('dispatchReview',s.classify({'text':'ready','system':True},'dispatch'))
 
+    def test_calendar(self):
+        for action, tag in [('created','events'),('user.going','rsvp'),('user.undecided','rsvp'),
+                            ('updated','edits'),('cancelled','cancelReview'),('unknown','calendarReview')]:
+            record = {'attachments':[{'type':'event'}], 'event':{'type':'calendar.event.'+action}}
+            self.assertEqual(s.classify(record, 'dispatch'),[tag])
+
     def test_cutoff(self):
         for d, expected in [('2026-12-19T19',False),('2026-12-20T15',True),
                             ('2027-01-20T07',True),('2027-01-20T12',False),('2027-01-21T02',False)]:
@@ -35,6 +41,8 @@ class TestPilot(unittest.TestCase):
     @patch('shadow.Report')
     @patch('shadow.history')
     def test_window(self,h,r):
+        from collections import defaultdict
+        r.return_value.blocks=defaultdict(lambda:('', ''))
         h.return_value={}
         import json
         cfg=json.dumps({'groups':dict(zip(s.GROUPS,map(str,range(7))))})
