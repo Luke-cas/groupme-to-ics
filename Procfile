@@ -1,1 +1,1 @@
-web: gunicorn groupme_cal:app --log-file=- --reload
+web: gunicorn groupme_cal:app --log-file=-
