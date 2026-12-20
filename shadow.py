@@ -21,9 +21,19 @@ class Gap(Exception):
 
 def classify(m, group):
     t = ' '.join((m.get('text') or '').lower().replace('’', "'").split())
-    kinds = {a.get('type') for a in m.get('attachments', [])}
-    if 'calendar' in kinds or 'event' in kinds or 'created an event' in t:
+    kind = (m.get('event') or {}).get('type', '')
+    if kind == 'calendar.event.created':
         return ['events']
+    if kind.startswith('calendar.event.user.'):
+        return ['rsvp']
+    if kind == 'calendar.event.updated':
+        return ['edits']
+    if kind in ('calendar.event.cancelled', 'calendar.event.canceled'):
+        return ['cancelReview']
+    if kind == 'gallery.album.create':
+        return ['album']
+    if kind.startswith('calendar.') or any(a.get('type') == 'event' for a in m.get('attachments', [])):
+        return ['calendarReview']
     if re.search(r'\bcancell?ed\b', t):
         return ['cancelReview']
     if 'updated ' in t and 'event' in t:
@@ -49,10 +59,27 @@ def classify(m, group):
     return tags + ['clarify' if re.search(ambiguous, t) else 'readyReview']
 
 
+def details(gid, key):
+    r = requests.get('https://api.groupme.com/v3/conversations/'+gid+'/events/list',
+                     headers={'X-Access-Token': key}, timeout=(3, 8), allow_redirects=False)
+    if r.status_code != 200:
+        raise Gap('calendar'+str(r.status_code))
+    result = {}
+    for e in r.json()['response']['events']:
+        flags = []
+        if type(e.get('is_all_day')) is bool:
+            flags.append('allDay' if e['is_all_day'] else 'timed')
+        if e.get('going_count') == 0:
+            flags.append('zeroRSVP')
+        result[str(e['event_id'])] = flags
+    return result
+
+
 def history(group, gid, key, since, now):
     if not re.fullmatch('[0-9]+', gid):
         raise Gap('mapping')
     params = {'limit': 100}
+    calendar = None
     seen = set()
     days = defaultdict(Counter)
     for _ in range(15):
@@ -81,7 +108,15 @@ def history(group, gid, key, since, now):
             if stamp > now or m['id'] in seen:
                 continue
             seen.add(m['id'])
-            days[stamp.date()].update(['entries']+classify(m, group))
+            tags = classify(m, group)
+            if 'events' in tags:
+                if calendar is None:
+                    calendar = details(gid, key)
+                eid = str(m['event']['data']['event']['id'])
+                tags.extend(calendar.get(eid, ['detailUnavailable']))
+                if group == 'time':
+                    tags.append('availabilityReview')
+            days[stamp.date()].update(['entries']+tags)
         if crossed or len(rows) < 100:
             return days
         cursor = rows[-1]['id']
@@ -174,10 +209,19 @@ def run(now):
                 parts.append(group+' '+metrics(c))
         if not missing:
             if complete and day >= START:
+                # Closed totals derive from the same frozen per-group counters.
+                previous = report.blocks[label][1]
+                if previous.startswith(label+' · Closed ·'):
+                    counts = Counter()
+                    for field, number in re.findall(r'([A-Za-z]+) ([0-9]+)', previous.split(' · ', 2)[2]):
+                        if field != 'across':
+                            counts[field] += int(number)
                 totals.update(counts)
                 closed += 1
             phase = 'Setup' if day < START else 'Closed' if complete else 'Provisional'
-            report.write(label, phase+' · '+('; '.join(parts) or '0 entries across seven sources'))
+            # Preserve attendance and event metadata as observed at day close.
+            if not report.blocks[label][1].startswith(label+' · Closed ·'):
+                report.write(label, phase+' · '+('; '.join(parts) or '0 entries across seven sources'))
         day += DAY
     if not missing:
         report.write('Pilot totals', f'{closed}/30 days closed · {metrics(totals)}')
